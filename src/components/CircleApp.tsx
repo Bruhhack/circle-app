@@ -6,6 +6,7 @@ import { haversineKm, reverseGeocodeName } from '@/lib/geo';
 import {
   AppTab,
   Community,
+  CommunityEvent,
   DMMessage,
   Friendship,
   Post,
@@ -40,17 +41,22 @@ export default function CircleApp() {
   const [tab, setTab] = useState<AppTab>('feed');
   const [activeDmPartnerId, setActiveDmPartnerId] = useState<string | null>(null);
   const [showEditProfile, setShowEditProfile] = useState(false);
+  const [radiusKm, setRadiusKm] = useState<number | null>(null);
 
   const [profiles, setProfiles] = useState<Profile[]>([]);
+  const [friendships, setFriendships] = useState<Friendship[]>([]);
   const [friendIds, setFriendIds] = useState<Set<string>>(new Set());
   const [stories, setStories] = useState<Story[]>([]);
   const [communities, setCommunities] = useState<Community[]>([]);
+  const [communityMembers, setCommunityMembers] = useState<
+    { community_id: string; user_id: string }[]
+  >([]);
+  const [events, setEvents] = useState<CommunityEvent[]>([]);
   const [posts, setPosts] = useState<Post[]>([]);
   const [messages, setMessages] = useState<DMMessage[]>([]);
 
   const loadAllData = useCallback(
     async (uid: string) => {
-      // 1. Ensure current user profile exists
       let { data: myProfile } = await supabase
         .from('profiles')
         .select('*')
@@ -62,8 +68,9 @@ export default function CircleApp() {
         const meta = userRes.user?.user_metadata || {};
         const fallbackName =
           meta.display_name || userRes.user?.email?.split('@')[0] || 'Circle User';
-        const fallbackUsername =
-          `${(meta.username || fallbackName).toLowerCase().replace(/[^a-z0-9_]/g, '')}_${uid.slice(0, 4)}`;
+        const fallbackUsername = `${(meta.username || fallbackName)
+          .toLowerCase()
+          .replace(/[^a-z0-9_]/g, '')}_${uid.slice(0, 4)}`;
 
         const { data: inserted } = await supabase
           .from('profiles')
@@ -86,18 +93,19 @@ export default function CircleApp() {
       if (!myProfile) return;
       setCurrentUser(myProfile as Profile);
 
-      // If no location yet, stop here until LocationGate completes
       if (myProfile.lat === null || myProfile.lng === null) {
         return;
       }
 
-      // 2. Load all data in parallel
       const [
         profilesRes,
         friendshipsRes,
         storiesRes,
+        storyViewsRes,
         communitiesRes,
         membersRes,
+        eventsRes,
+        rsvpsRes,
         postsRes,
         likesRes,
         commentsRes,
@@ -107,15 +115,23 @@ export default function CircleApp() {
         supabase
           .from('friendships')
           .select('*')
-          .or(`requester_id.eq.${uid},addressee_id.eq.${uid}`)
-          .eq('status', 'accepted'),
+          .or(`requester_id.eq.${uid},addressee_id.eq.${uid}`),
         supabase
           .from('stories')
           .select('*, author:profiles!stories_author_id_fkey(*)')
           .gt('expires_at', new Date().toISOString())
           .order('created_at', { ascending: false }),
+        supabase
+          .from('story_views')
+          .select('*, viewer:profiles!story_views_viewer_id_fkey(*)'),
         supabase.from('communities').select('*').order('created_at', { ascending: false }),
         supabase.from('community_members').select('*'),
+        supabase
+          .from('community_events')
+          .select('*, community:communities!community_events_community_id_fkey(*)')
+          .gte('starts_at', new Date(Date.now() - 86400000).toISOString())
+          .order('starts_at', { ascending: true }),
+        supabase.from('event_rsvps').select('event_id, user_id'),
         supabase
           .from('posts')
           .select(
@@ -134,17 +150,46 @@ export default function CircleApp() {
       const allProfiles = (profilesRes.data as Profile[]) || [];
       setProfiles(allProfiles);
 
+      const allFriendships = (friendshipsRes.data as Friendship[]) || [];
+      setFriendships(allFriendships);
+
       const fIds = new Set<string>();
-      ((friendshipsRes.data as Friendship[]) || []).forEach((f) => {
+      allFriendships.forEach((f) => {
+        if (f.status !== 'accepted') return;
         if (f.requester_id === uid) fIds.add(f.addressee_id);
         if (f.addressee_id === uid) fIds.add(f.requester_id);
       });
       setFriendIds(fIds);
 
-      setStories((storiesRes.data as Story[]) || []);
+      // Enrich stories with view counts & viewers
+      const viewRows =
+        (storyViewsRes.data as { story_id: string; viewer_id: string; viewer?: Profile }[]) ||
+        [];
+      const storyViewersMap = new Map<string, Profile[]>();
+      const myViewedStories = new Set<string>();
+      viewRows.forEach((v) => {
+        if (v.viewer_id === uid) myViewedStories.add(v.story_id);
+        const arr = storyViewersMap.get(v.story_id) || [];
+        if (v.viewer && v.viewer_id !== uid) arr.push(v.viewer);
+        storyViewersMap.set(v.story_id, arr);
+      });
 
-      // Communities with member counts + distance
-      const memberRows = (membersRes.data as { community_id: string; user_id: string }[]) || [];
+      const enrichedStories = ((storiesRes.data as Story[]) || []).map((s) => {
+        const viewers = storyViewersMap.get(s.id) || [];
+        return {
+          ...s,
+          viewers,
+          view_count: viewers.length,
+          viewed_by_me: myViewedStories.has(s.id),
+        };
+      });
+      setStories(enrichedStories);
+
+      // Communities
+      const memberRows =
+        (membersRes.data as { community_id: string; user_id: string }[]) || [];
+      setCommunityMembers(memberRows);
+
       const countMap = new Map<string, number>();
       const myJoinedSet = new Set<string>();
       memberRows.forEach((m) => {
@@ -167,7 +212,23 @@ export default function CircleApp() {
         });
       setCommunities(enrichedCommunities);
 
-      // Posts with likes, comment counts, and nearest-person distance sorting
+      // Events & RSVPs
+      const rsvpRows = (rsvpsRes.data as { event_id: string; user_id: string }[]) || [];
+      const rsvpCountMap = new Map<string, number>();
+      const myRsvpSet = new Set<string>();
+      rsvpRows.forEach((r) => {
+        rsvpCountMap.set(r.event_id, (rsvpCountMap.get(r.event_id) || 0) + 1);
+        if (r.user_id === uid) myRsvpSet.add(r.event_id);
+      });
+
+      const enrichedEvents = ((eventsRes.data as CommunityEvent[]) || []).map((ev) => ({
+        ...ev,
+        rsvp_count: rsvpCountMap.get(ev.id) || 0,
+        rsvped_by_me: myRsvpSet.has(ev.id),
+      }));
+      setEvents(enrichedEvents);
+
+      // Posts
       const likeRows = (likesRes.data as { post_id: string; user_id: string }[]) || [];
       const likeCounts = new Map<string, number>();
       const myLikedPosts = new Set<string>();
@@ -232,7 +293,6 @@ export default function CircleApp() {
     };
   }, [supabase, loadAllData]);
 
-  // Realtime DMs subscription
   useEffect(() => {
     if (!userId) return;
     const channel = supabase
@@ -279,14 +339,28 @@ export default function CircleApp() {
 
   async function handleAddFriend(targetUserId: string) {
     if (!userId || targetUserId === userId) return;
+    // Demo seeded users auto-accept so stories/friends work immediately; real users receive a pending request
+    const isSeededDemo = targetUserId.startsWith('11111111-');
     await supabase.from('friendships').upsert(
       {
         requester_id: userId,
         addressee_id: targetUserId,
-        status: 'accepted',
+        status: isSeededDemo ? 'accepted' : 'pending',
       },
       { onConflict: 'requester_id,addressee_id' }
     );
+    await loadAllData(userId);
+  }
+
+  async function handleAcceptFriend(friendshipId: string) {
+    if (!userId) return;
+    await supabase.from('friendships').update({ status: 'accepted' }).eq('id', friendshipId);
+    await loadAllData(userId);
+  }
+
+  async function handleDeclineFriend(friendshipId: string) {
+    if (!userId) return;
+    await supabase.from('friendships').delete().eq('id', friendshipId);
     await loadAllData(userId);
   }
 
@@ -299,6 +373,14 @@ export default function CircleApp() {
         `and(requester_id.eq.${userId},addressee_id.eq.${targetUserId}),and(requester_id.eq.${targetUserId},addressee_id.eq.${userId})`
       );
     await loadAllData(userId);
+  }
+
+  async function handleRecordStoryView(storyId: string) {
+    if (!userId) return;
+    await supabase.from('story_views').upsert(
+      { story_id: storyId, viewer_id: userId },
+      { onConflict: 'story_id,viewer_id' }
+    );
   }
 
   async function handleToggleLike(post: Post) {
@@ -318,14 +400,33 @@ export default function CircleApp() {
     await loadAllData(userId);
   }
 
-  async function handleSendDM(recipientId: string, content: string, postId?: string | null) {
+  async function handleSendDM(
+    recipientId: string,
+    content: string,
+    postId?: string | null,
+    mediaUrl?: string | null,
+    mediaType?: 'image' | 'audio' | null
+  ) {
     if (!userId || !content.trim()) return;
     await supabase.from('dm_messages').insert({
       sender_id: userId,
       recipient_id: recipientId,
       content: content.trim(),
       post_id: postId || null,
+      media_url: mediaUrl || null,
+      media_type: mediaType || null,
     });
+    await loadAllData(userId);
+  }
+
+  async function handleMarkThreadRead(partnerId: string) {
+    if (!userId) return;
+    await supabase
+      .from('dm_messages')
+      .update({ is_read: true })
+      .eq('sender_id', partnerId)
+      .eq('recipient_id', userId)
+      .eq('is_read', false);
     await loadAllData(userId);
   }
 
@@ -337,7 +438,6 @@ export default function CircleApp() {
       content: content.trim(),
     });
 
-    // Directly forward comment to the post author's DMs
     if (post.author_id !== userId) {
       await supabase.from('dm_messages').insert({
         sender_id: userId,
@@ -365,6 +465,23 @@ export default function CircleApp() {
       .delete()
       .eq('community_id', communityId)
       .eq('user_id', userId);
+    await loadAllData(userId);
+  }
+
+  async function handleToggleRSVP(event: CommunityEvent) {
+    if (!userId) return;
+    if (event.rsvped_by_me) {
+      await supabase
+        .from('event_rsvps')
+        .delete()
+        .eq('event_id', event.id)
+        .eq('user_id', userId);
+    } else {
+      await supabase.from('event_rsvps').insert({
+        event_id: event.id,
+        user_id: userId,
+      });
+    }
     await loadAllData(userId);
   }
 
@@ -410,6 +527,12 @@ export default function CircleApp() {
   }
 
   const joinedCommunities = communities.filter((c) => c.is_member);
+  const unreadDmCount = messages.filter(
+    (m) => m.recipient_id === userId && !m.is_read
+  ).length;
+  const pendingRequestsCount = friendships.filter(
+    (f) => f.addressee_id === userId && f.status === 'pending'
+  ).length;
 
   return (
     <div className="app-shell">
@@ -461,7 +584,7 @@ export default function CircleApp() {
             onClick={() => setTab('feed')}
           >
             <Flame size={18} />
-            <span>Reel & Stories</span>
+            <span>Reel &amp; Stories</span>
           </button>
 
           <button
@@ -471,6 +594,9 @@ export default function CircleApp() {
           >
             <Compass size={18} />
             <span>Nearest People</span>
+            {pendingRequestsCount > 0 && (
+              <span className="nav-badge">{pendingRequestsCount}</span>
+            )}
           </button>
 
           <button
@@ -489,7 +615,7 @@ export default function CircleApp() {
           >
             <MessageSquare size={18} />
             <span>DMs</span>
-            {messages.length > 0 && <span className="nav-badge">{messages.length}</span>}
+            {unreadDmCount > 0 && <span className="nav-badge">{unreadDmCount}</span>}
           </button>
 
           <div
@@ -551,12 +677,15 @@ export default function CircleApp() {
                 friendIds={friendIds}
                 onRefresh={() => loadAllData(userId)}
                 onSendDM={(rid, content) => handleSendDM(rid, content)}
+                onRecordStoryView={handleRecordStoryView}
               />
               <ReelFeed
                 currentUser={currentUser}
                 posts={posts}
                 friendIds={friendIds}
                 joinedCommunities={joinedCommunities}
+                radiusKm={radiusKm}
+                onChangeRadius={setRadiusKm}
                 onToggleLike={handleToggleLike}
                 onAddFriend={handleAddFriend}
                 onCommentToDM={handleCommentToDM}
@@ -570,8 +699,16 @@ export default function CircleApp() {
             <NearbyPeople
               currentUser={currentUser}
               profiles={profiles}
+              friendships={friendships}
               friendIds={friendIds}
+              communities={communities}
+              communityMembers={communityMembers}
+              stories={stories}
+              radiusKm={radiusKm}
+              onChangeRadius={setRadiusKm}
               onAddFriend={handleAddFriend}
+              onAcceptFriend={handleAcceptFriend}
+              onDeclineFriend={handleDeclineFriend}
               onRemoveFriend={handleRemoveFriend}
               onOpenDM={openDMWith}
             />
@@ -581,9 +718,11 @@ export default function CircleApp() {
             <CommunitiesView
               currentUser={currentUser}
               communities={communities}
+              events={events}
               posts={posts}
               onJoinCommunity={handleJoinCommunity}
               onLeaveCommunity={handleLeaveCommunity}
+              onToggleRSVP={handleToggleRSVP}
               onToggleLike={handleToggleLike}
               onCommentToDM={handleCommentToDM}
               onRefresh={() => loadAllData(userId)}
@@ -597,7 +736,8 @@ export default function CircleApp() {
               messages={messages}
               activePartnerId={activeDmPartnerId}
               onSelectPartner={setActiveDmPartnerId}
-              onSendDM={(rid, content) => handleSendDM(rid, content)}
+              onSendDM={handleSendDM}
+              onMarkThreadRead={handleMarkThreadRead}
             />
           )}
         </main>
@@ -634,7 +774,7 @@ export default function CircleApp() {
           onClick={() => setTab('dms')}
         >
           <MessageSquare size={20} />
-          <span>DMs</span>
+          <span>DMs{unreadDmCount > 0 ? ` (${unreadDmCount})` : ''}</span>
         </button>
       </nav>
 

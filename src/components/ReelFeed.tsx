@@ -14,6 +14,7 @@ import {
   Check,
   X,
   Users,
+  Video,
 } from 'lucide-react';
 
 interface ReelFeedProps {
@@ -21,6 +22,8 @@ interface ReelFeedProps {
   posts: Post[];
   friendIds: Set<string>;
   joinedCommunities: Community[];
+  radiusKm: number | null;
+  onChangeRadius: (km: number | null) => void;
   onToggleLike: (post: Post) => Promise<void>;
   onAddFriend: (targetUserId: string) => Promise<void>;
   onCommentToDM: (post: Post, content: string) => Promise<void>;
@@ -28,11 +31,20 @@ interface ReelFeedProps {
   onOpenDM: (userId: string) => void;
 }
 
+const RADIUS_OPTIONS: { label: string; value: number | null }[] = [
+  { label: '1 km', value: 1 },
+  { label: '5 km', value: 5 },
+  { label: '15 km', value: 15 },
+  { label: 'All', value: null },
+];
+
 export default function ReelFeed({
   currentUser,
   posts,
   friendIds,
   joinedCommunities,
+  radiusKm,
+  onChangeRadius,
   onToggleLike,
   onAddFriend,
   onCommentToDM,
@@ -48,11 +60,18 @@ export default function ReelFeed({
   const [dmToast, setDmToast] = useState<string | null>(null);
 
   const [showCreate, setShowCreate] = useState(false);
-  const [photoFile, setPhotoFile] = useState<File | null>(null);
+  const [mediaFile, setMediaFile] = useState<File | null>(null);
   const [caption, setCaption] = useState('');
   const [communityId, setCommunityId] = useState<string>('');
   const [posting, setPosting] = useState(false);
   const [postError, setPostError] = useState<string | null>(null);
+
+  const filteredPosts = posts.filter((p) => {
+    if (radiusKm === null) return true;
+    if (p.author_id === currentUser.id) return true;
+    if (p.distance_km === null || p.distance_km === undefined) return false;
+    return p.distance_km <= radiusKm;
+  });
 
   async function openComments(post: Post) {
     setCommentPost(post);
@@ -85,19 +104,20 @@ export default function ReelFeed({
 
   async function handleCreatePost(e: React.FormEvent) {
     e.preventDefault();
-    if (!photoFile) {
-      setPostError('Please select a photo to post.');
+    if (!mediaFile) {
+      setPostError('Please select a photo or short video clip to post.');
       return;
     }
     setPosting(true);
     setPostError(null);
 
     try {
-      const ext = photoFile.name.split('.').pop() || 'jpg';
+      const isVideo = mediaFile.type.startsWith('video/');
+      const ext = mediaFile.name.split('.').pop() || (isVideo ? 'mp4' : 'jpg');
       const path = `${currentUser.id}/posts/${Date.now()}.${ext}`;
       const { error: upErr } = await supabase.storage
         .from('media')
-        .upload(path, photoFile, { upsert: true });
+        .upload(path, mediaFile, { upsert: true });
       if (upErr) throw upErr;
 
       const { data: urlData } = supabase.storage.from('media').getPublicUrl(path);
@@ -105,6 +125,7 @@ export default function ReelFeed({
         author_id: currentUser.id,
         community_id: communityId || null,
         image_url: urlData.publicUrl,
+        media_type: isVideo ? 'video' : 'image',
         caption: caption.trim(),
         lat: currentUser.lat,
         lng: currentUser.lng,
@@ -112,13 +133,13 @@ export default function ReelFeed({
       });
       if (insErr) throw insErr;
 
-      setPhotoFile(null);
+      setMediaFile(null);
       setCaption('');
       setCommunityId('');
       setShowCreate(false);
       await onRefresh();
     } catch (err) {
-      setPostError(err instanceof Error ? err.message : 'Failed to upload photo');
+      setPostError(err instanceof Error ? err.message : 'Failed to upload media');
     } finally {
       setPosting(false);
     }
@@ -128,20 +149,38 @@ export default function ReelFeed({
     <div>
       <div className="reel-header-row">
         <div>
-          <h1 className="section-title">Local Photo Reel</h1>
+          <h1 className="section-title">Local Reel</h1>
           <p className="section-sub">
-            Scroll vertically through photos from the nearest people around you
+            Scroll vertically through photos &amp; clips from the nearest people around you
           </p>
         </div>
-        <button
-          id="create-post-btn"
-          type="button"
-          className="btn-red"
-          onClick={() => setShowCreate(true)}
-        >
-          <Plus size={16} />
-          Post Photo
-        </button>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', gap: 5 }}>
+            {RADIUS_OPTIONS.map((opt) => (
+              <button
+                key={opt.label}
+                type="button"
+                className={
+                  radiusKm === opt.value ? 'btn-red btn-red-sm' : 'btn-outline btn-outline-sm'
+                }
+                onClick={() => onChangeRadius(opt.value)}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          <button
+            id="create-post-btn"
+            type="button"
+            className="btn-red"
+            onClick={() => setShowCreate(true)}
+          >
+            <Plus size={16} />
+            Post Photo / Video
+          </button>
+        </div>
       </div>
 
       {dmToast && (
@@ -177,47 +216,66 @@ export default function ReelFeed({
         </div>
       )}
 
-      {posts.length === 0 ? (
+      {filteredPosts.length === 0 ? (
         <div className="card" style={{ textAlign: 'center', padding: 48 }}>
-          <p style={{ fontWeight: 700, fontSize: 16 }}>No local photos yet</p>
+          <p style={{ fontWeight: 700, fontSize: 16 }}>
+            No posts within {radiusKm ? `${radiusKm} km` : 'your area'} yet
+          </p>
           <p style={{ color: 'var(--text-muted)', fontSize: 14 }}>
-            Be the first to share a photo in your neighborhood reel.
+            Try expanding the distance filter or share the first local photo or video clip.
           </p>
           <div style={{ marginTop: 8 }}>
             <button type="button" className="btn-red" onClick={() => setShowCreate(true)}>
               <Plus size={16} />
-              Post First Photo
+              Post to Reel
             </button>
           </div>
         </div>
       ) : (
-        <div className="reel-viewport" role="region" aria-label="Local photo reel">
-          {posts.map((post) => {
+        <div className="reel-viewport" role="region" aria-label="Local photo and video reel">
+          {filteredPosts.map((post) => {
             const isSelf = post.author_id === currentUser.id;
             const isFriend = friendIds.has(post.author_id);
 
             return (
               <article key={post.id} className="reel-slide">
                 <div className="reel-media-wrap">
-                  <img
-                    className="reel-media"
-                    src={post.image_url}
-                    alt={post.caption || 'Local photo post'}
-                  />
+                  {post.media_type === 'video' ? (
+                    <video
+                      className="reel-media"
+                      src={post.image_url}
+                      controls
+                      playsInline
+                      loop
+                      muted
+                      autoPlay
+                    />
+                  ) : (
+                    <img
+                      className="reel-media"
+                      src={post.image_url}
+                      alt={post.caption || 'Local photo post'}
+                    />
+                  )}
                   <div className="reel-distance-chip">
                     <MapPin size={13} color="var(--red)" />
-                    <span>
-                      {isSelf
-                        ? 'Your post'
-                        : formatDistance(post.distance_km)}
-                    </span>
+                    <span>{isSelf ? 'Your post' : formatDistance(post.distance_km)}</span>
+                    {post.media_type === 'video' && (
+                      <Video size={13} color="var(--red)" style={{ marginLeft: 4 }} />
+                    )}
                   </div>
                 </div>
 
                 <div className="reel-sidebar">
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-                    {/* Author Row */}
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 10,
+                      }}
+                    >
                       <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
                         <img
                           className="avatar"
@@ -250,8 +308,12 @@ export default function ReelFeed({
                       {!isSelf && (
                         <button
                           type="button"
-                          className={isFriend ? 'btn-outline btn-outline-sm' : 'btn-red btn-red-sm'}
-                          onClick={() => (isFriend ? onOpenDM(post.author_id) : onAddFriend(post.author_id))}
+                          className={
+                            isFriend ? 'btn-outline btn-outline-sm' : 'btn-red btn-red-sm'
+                          }
+                          onClick={() =>
+                            isFriend ? onOpenDM(post.author_id) : onAddFriend(post.author_id)
+                          }
                         >
                           {isFriend ? (
                             <>
@@ -266,7 +328,6 @@ export default function ReelFeed({
                       )}
                     </div>
 
-                    {/* Community Tag */}
                     {post.community && (
                       <div>
                         <span className="pill-tag">
@@ -276,7 +337,6 @@ export default function ReelFeed({
                       </div>
                     )}
 
-                    {/* Caption */}
                     {post.caption && (
                       <p style={{ fontSize: 15, lineHeight: 1.5, color: 'var(--text)' }}>
                         {post.caption}
@@ -284,14 +344,21 @@ export default function ReelFeed({
                     )}
 
                     {post.location_name && (
-                      <div style={{ fontSize: 12, color: 'var(--text-light)', display: 'flex', alignItems: 'center', gap: 5 }}>
+                      <div
+                        style={{
+                          fontSize: 12,
+                          color: 'var(--text-light)',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 5,
+                        }}
+                      >
                         <MapPin size={12} />
                         <span>{post.location_name}</span>
                       </div>
                     )}
                   </div>
 
-                  {/* Actions */}
                   <div
                     style={{
                       display: 'flex',
@@ -303,14 +370,13 @@ export default function ReelFeed({
                   >
                     <button
                       type="button"
-                      className={post.liked_by_me ? 'btn-red btn-red-sm' : 'btn-outline btn-outline-sm'}
+                      className={
+                        post.liked_by_me ? 'btn-red btn-red-sm' : 'btn-outline btn-outline-sm'
+                      }
                       onClick={() => onToggleLike(post)}
                       style={{ flex: 1 }}
                     >
-                      <Heart
-                        size={16}
-                        fill={post.liked_by_me ? '#ffffff' : 'none'}
-                      />
+                      <Heart size={16} fill={post.liked_by_me ? '#ffffff' : 'none'} />
                       <span>{post.like_count || 0}</span>
                     </button>
 
@@ -335,7 +401,14 @@ export default function ReelFeed({
       {commentPost && (
         <div className="modal-backdrop" onClick={() => setCommentPost(null)}>
           <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                marginBottom: 12,
+              }}
+            >
               <div>
                 <h2 style={{ fontSize: 18, fontWeight: 800 }}>Comments</h2>
                 <p style={{ fontSize: 12, color: 'var(--red)', fontWeight: 600 }}>
@@ -429,15 +502,22 @@ export default function ReelFeed({
         </div>
       )}
 
-      {/* Create Post Modal */}
+      {/* Create Photo/Video Post Modal */}
       {showCreate && (
         <div className="modal-backdrop" onClick={() => setShowCreate(false)}>
           <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                marginBottom: 16,
+              }}
+            >
               <div>
                 <h2 style={{ fontSize: 18, fontWeight: 800 }}>Post to Local Reel</h2>
                 <p style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                  Shared with nearby people in {currentUser.location_name || 'your area'}
+                  Photo or short video clip shared with {currentUser.location_name || 'your area'}
                 </p>
               </div>
               <button
@@ -449,17 +529,20 @@ export default function ReelFeed({
               </button>
             </div>
 
-            <form onSubmit={handleCreatePost} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <form
+              onSubmit={handleCreatePost}
+              style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
+            >
               <div>
                 <label className="label" htmlFor="post-photo-input">
-                  Photo
+                  Photo or Video Clip
                 </label>
                 <input
                   id="post-photo-input"
                   className="input"
                   type="file"
-                  accept="image/*"
-                  onChange={(e) => setPhotoFile(e.target.files?.[0] || null)}
+                  accept="image/*,video/*"
+                  onChange={(e) => setMediaFile(e.target.files?.[0] || null)}
                   required
                 />
               </div>
@@ -500,11 +583,13 @@ export default function ReelFeed({
               )}
 
               {postError && (
-                <div style={{ color: '#b91c1c', fontSize: 13, fontWeight: 600 }}>{postError}</div>
+                <div style={{ color: '#b91c1c', fontSize: 13, fontWeight: 600 }}>
+                  {postError}
+                </div>
               )}
 
               <button type="submit" className="btn-red" disabled={posting}>
-                {posting ? 'Posting...' : 'Publish Photo'}
+                {posting ? 'Uploading...' : 'Publish to Reel'}
               </button>
             </form>
           </div>

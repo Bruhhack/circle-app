@@ -27,6 +27,16 @@ export interface Story {
   created_at: string;
   expires_at: string;
   author?: Profile;
+  view_count?: number;
+  viewed_by_me?: boolean;
+  viewers?: Profile[];
+}
+
+export interface StoryView {
+  story_id: string;
+  viewer_id: string;
+  viewed_at: string;
+  viewer?: Profile;
 }
 
 export interface Community {
@@ -39,10 +49,26 @@ export interface Community {
   lng: number | null;
   location_name: string;
   cover_url: string | null;
+  pinned_post_id: string | null;
   created_at: string;
   member_count?: number;
   is_member?: boolean;
   distance_km?: number | null;
+}
+
+export interface CommunityEvent {
+  id: string;
+  community_id: string;
+  creator_id: string;
+  title: string;
+  description: string;
+  location_name: string;
+  starts_at: string;
+  created_at: string;
+  community?: Community;
+  creator?: Profile;
+  rsvp_count?: number;
+  rsvped_by_me?: boolean;
 }
 
 export interface Post {
@@ -50,6 +76,7 @@ export interface Post {
   author_id: string;
   community_id: string | null;
   image_url: string;
+  media_type: 'image' | 'video';
   caption: string;
   lat: number | null;
   lng: number | null;
@@ -78,6 +105,8 @@ export interface DMMessage {
   recipient_id: string;
   content: string;
   post_id: string | null;
+  media_url: string | null;
+  media_type: 'image' | 'audio' | null;
   is_read: boolean;
   created_at: string;
   post?: Post | null;
