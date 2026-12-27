@@ -71,6 +71,31 @@ export default function AuthView({ onSuccess }: AuthViewProps) {
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Authentication failed';
+      if (msg.toLowerCase().includes('rate limit')) {
+        setError(
+          'Supabase email rate limit reached (2/hr on free built-in SMTP). Turn off "Confirm email" in Supabase Dashboard → Authentication → Providers → Email, or use Instant Demo Login below.'
+        );
+      } else {
+        setError(msg);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleDemoLogin() {
+    setError(null);
+    setNotice(null);
+    setLoading(true);
+    try {
+      const { error: signInError } = await supabase.auth.signInWithPassword({
+        email: 'testcircle01@gmail.com',
+        password: 'password123',
+      });
+      if (signInError) throw signInError;
+      onSuccess();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Demo login failed';
       setError(msg);
     } finally {
       setLoading(false);
@@ -253,6 +278,17 @@ export default function AuthView({ onSuccess }: AuthViewProps) {
             <ArrowRight size={16} />
           </button>
         </form>
+
+        <button
+          id="demo-login-btn"
+          type="button"
+          className="btn-outline"
+          disabled={loading}
+          onClick={handleDemoLogin}
+          style={{ width: '100%', marginTop: 10 }}
+        >
+          Instant Demo Login (No Email Needed)
+        </button>
 
         <div
           style={{
