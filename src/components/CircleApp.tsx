@@ -19,6 +19,7 @@ import ReelFeed from './ReelFeed';
 import NearbyPeople from './NearbyPeople';
 import CommunitiesView from './CommunitiesView';
 import DMsView from './DMsView';
+import EditProfileModal from './EditProfileModal';
 import {
   Flame,
   MapPin,
@@ -26,6 +27,7 @@ import {
   MessageSquare,
   LogOut,
   Compass,
+  Pencil,
 } from 'lucide-react';
 
 export default function CircleApp() {
@@ -37,6 +39,7 @@ export default function CircleApp() {
 
   const [tab, setTab] = useState<AppTab>('feed');
   const [activeDmPartnerId, setActiveDmPartnerId] = useState<string | null>(null);
+  const [showEditProfile, setShowEditProfile] = useState(false);
 
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [friendIds, setFriendIds] = useState<Set<string>>(new Set());
@@ -416,7 +419,7 @@ export default function CircleApp() {
           <span>Circle</span>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <button
             type="button"
             className="header-location-pill"
@@ -425,6 +428,17 @@ export default function CircleApp() {
           >
             <MapPin size={14} color="var(--red)" />
             <span>{currentUser.location_name || 'Nearby'}</span>
+          </button>
+
+          <button
+            id="header-edit-profile-btn"
+            type="button"
+            className="btn-outline btn-outline-sm"
+            onClick={() => setShowEditProfile(true)}
+            title="Edit your profile"
+          >
+            <Pencil size={13} />
+            <span>Profile</span>
           </button>
 
           <button
@@ -515,6 +529,16 @@ export default function CircleApp() {
                 </div>
               </div>
             </div>
+            <button
+              id="sidebar-edit-profile-btn"
+              type="button"
+              className="btn-red btn-red-sm"
+              style={{ width: '100%', marginTop: 10 }}
+              onClick={() => setShowEditProfile(true)}
+            >
+              <Pencil size={13} />
+              Edit Profile
+            </button>
           </div>
         </aside>
 
@@ -613,6 +637,14 @@ export default function CircleApp() {
           <span>DMs</span>
         </button>
       </nav>
+
+      {showEditProfile && (
+        <EditProfileModal
+          profile={currentUser}
+          onClose={() => setShowEditProfile(false)}
+          onSaved={() => loadAllData(userId)}
+        />
+      )}
     </div>
   );
 }
